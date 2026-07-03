@@ -1,0 +1,129 @@
+version: "3.9"
+
+x-dns: &dns
+  dns:
+    - 8.8.8.8
+    - 8.8.4.4
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    <<: *dns
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fragrmarket}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fragrmarket_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-fragrmarket}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fragrmarket}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fragrmarket
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    <<: *dns
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - fragrmarket
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    <<: *dns
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${R2_ACCESS_KEY_ID:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${R2_SECRET_ACCESS_KEY:-minioadmin}
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fragrmarket
+
+  minio-init:
+    image: minio/mc:latest
+    <<: *dns
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 ${R2_ACCESS_KEY_ID:-minioadmin} ${R2_SECRET_ACCESS_KEY:-minioadmin};
+        mc mb --ignore-existing local/${R2_BUCKET_NAME:-fragrmarket};
+        mc anonymous set public local/${R2_BUCKET_NAME:-fragrmarket};
+        exit 0;
+      "
+    networks:
+      - fragrmarket
+
+  backend:
+    build:
+      context: ./apps/backend
+      dockerfile: Dockerfile.dev
+    restart: unless-stopped
+    <<: *dns
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fragrmarket}:${POSTGRES_PASSWORD:-fragrmarket_secret}@postgres:5432/${POSTGRES_DB:-fragrmarket}
+      REDIS_URL: redis://redis:6379
+      R2_ENDPOINT: http://minio:9000
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./apps/backend/src:/app/src
+      - ./apps/backend/prisma:/app/prisma
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    networks:
+      - fragrmarket
+
+  frontend:
+    build:
+      context: ./apps/frontend
+      dockerfile: Dockerfile.dev
+    restart: unless-stopped
+    <<: *dns
+    env_file: .env
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3001
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./apps/frontend/src:/app/src
+    depends_on:
+      - backend
+    networks:
+      - fragrmarket
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+
+networks:
+  fragrmarket:
+    driver: bridge

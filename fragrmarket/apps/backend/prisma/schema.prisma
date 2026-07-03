@@ -1,0 +1,250 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  username     String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  profile               Profile?
+  listings              Listing[]
+  reviewsGiven          Review[]               @relation("ReviewGiver")
+  reviewsReceived       Review[]               @relation("ReviewReceiver")
+  buyerTransactions     Transaction[]          @relation("Buyer")
+  sellerTransactions    Transaction[]          @relation("Seller")
+  sentMessages          Message[]              @relation("Sender")
+  receivedMessages      Message[]              @relation("Receiver")
+  splitParticipations   SplitParticipation[]
+  favorites             Favorite[]
+  emailVerificationToken EmailVerificationToken?
+
+  @@map("users")
+}
+
+model Favorite {
+  id        String   @id @default(cuid())
+  userId    String
+  listingId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, listingId])
+  @@index([userId, createdAt])
+  @@map("favorites")
+}
+
+model EmailVerificationToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("email_verification_tokens")
+}
+
+model Message {
+  id         String   @id @default(cuid())
+  content    String
+  read       Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  senderId   String
+  receiverId String
+  listingId  String?
+
+  sender   User     @relation("Sender", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User     @relation("Receiver", fields: [receiverId], references: [id], onDelete: Cascade)
+  listing  Listing? @relation(fields: [listingId], references: [id], onDelete: SetNull)
+
+  @@index([senderId, receiverId, createdAt])
+  @@index([receiverId, read])
+  @@map("messages")
+}
+
+model Profile {
+  id            String  @id @default(cuid())
+  userId        String  @unique
+  displayName   String?
+  bio           String?
+  avatarUrl     String?
+  city          String?
+  isVerified    Boolean @default(false)
+  emailVerified Boolean @default(false)
+  rating        Float   @default(0)
+  ratingCount   Int     @default(0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("profiles")
+}
+
+enum ListingType {
+  BOTTLE_REMAINDER
+  SPLIT
+  DECANT
+}
+
+enum ListingStatus {
+  ACTIVE
+  RESERVED
+  SOLD
+  ARCHIVED
+}
+
+model Listing {
+  id                String        @id @default(cuid())
+  type              ListingType
+  status            ListingStatus @default(ACTIVE)
+  category          String?       // SPLIT | BOTTLE | NEW_MICA | DECANT | RARITY | DISCONTINUED
+  volumeTotalMl     Int
+  volumeRemainingMl Int
+  price             Decimal       @db.Decimal(10, 2)
+  batchCode         String?
+  hasBox            Boolean       @default(false)
+  hasCap            Boolean       @default(true)
+  hasReceipt        Boolean       @default(false)
+  description       String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  fragranceId  String
+  sellerId     String
+
+  fragrance    Fragrance     @relation(fields: [fragranceId], references: [id])
+  seller       User          @relation(fields: [sellerId], references: [id])
+  photos       Photo[]
+  transactions Transaction[]
+  messages     Message[]
+  splitParticipations SplitParticipation[]
+  favorites    Favorite[]
+
+  @@index([fragranceId, status], name: "idx_listings_fragrance")
+  @@index([sellerId, status, createdAt(sort: Desc)], name: "idx_listings_seller")
+  @@map("listings")
+}
+
+model SplitParticipation {
+  id              String   @id @default(cuid())
+  listingId       String
+  userId          String
+  ml              Int
+  hasOwnAtomizer  Boolean  @default(false)
+  claimsBottle    Boolean  @default(false)
+  frozen          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([listingId, userId])
+  @@index([listingId])
+  @@map("split_participations")
+}
+
+enum Concentration {
+  PARFUM
+  EDP
+  EDT
+  EDC
+  OTHER
+}
+
+model Fragrance {
+  id              String         @id @default(cuid())
+  name            String
+  brand           String
+  concentration   Concentration?
+  year            Int?
+  notesData       Json?
+  description     String?
+  imageUrl        String?
+  notesImageKey   String?
+  notesImageUrl   String?
+  notesScrapedAt  DateTime?
+  notesScrapeStatus String?      // PENDING | SUCCESS | FAILED
+
+  listings Listing[]
+
+  @@index([name, brand])
+  @@map("fragrances")
+}
+
+model Photo {
+  id                 String              @id @default(cuid())
+  url                String
+  key                String
+  order              Int                 @default(0)
+  photoMeta          Json?
+  verificationStatus VerificationStatus  @default(PENDING)
+
+  listingId String
+  listing   Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@map("photos")
+}
+
+enum VerificationStatus {
+  PENDING
+  PASSED
+  FLAGGED
+}
+
+enum ReviewType {
+  SELLER
+  BUYER
+}
+
+model Review {
+  id         String     @id @default(cuid())
+  rating     Int
+  comment    String?
+  type       ReviewType
+  createdAt  DateTime   @default(now())
+
+  giverId    String
+  receiverId String
+
+  giver    User @relation("ReviewGiver", fields: [giverId], references: [id])
+  receiver User @relation("ReviewReceiver", fields: [receiverId], references: [id])
+
+  @@map("reviews")
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+  DISPUTED
+}
+
+model Transaction {
+  id        String            @id @default(cuid())
+  status    TransactionStatus @default(PENDING)
+  amount    Decimal           @db.Decimal(10, 2)
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  listingId String
+  buyerId   String
+  sellerId  String
+
+  listing Listing @relation(fields: [listingId], references: [id])
+  buyer   User    @relation("Buyer", fields: [buyerId], references: [id])
+  seller  User    @relation("Seller", fields: [sellerId], references: [id])
+
+  @@map("transactions")
+}
